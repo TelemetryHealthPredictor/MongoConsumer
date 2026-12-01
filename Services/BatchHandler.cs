@@ -1,86 +1,83 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using MongoLib;
+﻿using MongoLib;
+using MongoLib.Documents;
 using ParameterDataLib;
 
 namespace MongoConsumer.Services
 {
+    /// <summary>
+    /// Groups the frames of one topic into flights by the flight ID each frame carries.
+    /// A new flight ID creates the flight; an ID that is already stored is skipped
+    /// until the ID changes. One handler per topic, so live and import never mix.
+    /// </summary>
     internal class BatchHandler
     {
-        private const ulong FlightGapMs = 2UL * 60UL * 1000UL;
         private const int MaxPendingPackets = 1024;
 
         private readonly ITelemetryWriter _writer;
+        private readonly FlightSource _source;
         private readonly List<ParameterData[]> _pendingPackets = [];
 
-        private string? _currentFlightId;
-        private ulong? _latestTimestampMs;
+        // The flight ID of the frames being handled now, and whether that flight is being skipped
+        private long? _currentFlightId;
+        private bool _skippingCurrentFlight;
 
-        // This is just for logging
-        private int batchesHandled = 0;
-
-        public BatchHandler(ITelemetryWriter writer)
+        public BatchHandler(ITelemetryWriter writer, FlightSource source)
         {
             _writer = writer;
+            _source = source;
         }
 
-        public async Task ProcessAsync(ParameterData[] batch, CancellationToken ct = default)
+        public async Task ProcessAsync(TelemetryFrame frame, bool isNormal, CancellationToken ct = default)
         {
-            Console.WriteLine($"Handling batch " + ++batchesHandled);
-
-            if (batch is null || batch.Length == 0)
+            if (frame.Batch is null || frame.Batch.Length == 0)
             {
                 return;
             }
 
-            ulong timestampMs = batch[0].TimestampMS;
-
-            // Current flight exists and this packet continues it (0 to 2 minutes after the latest timestamp)
-            if (_currentFlightId is not null
-                && _latestTimestampMs is ulong latestMs
-                && timestampMs >= latestMs
-                && timestampMs - latestMs <= FlightGapMs)
+            if (frame.FlightId != _currentFlightId)
             {
-                _pendingPackets.Add(batch);
-                _latestTimestampMs = timestampMs;
+                await StartFlightAsync(frame, isNormal, ct);
+            }
 
-                if (_pendingPackets.Count >= MaxPendingPackets)
-                {
-                    await FlushAsync(ct);
-                }
-
+            if (_skippingCurrentFlight)
+            {
                 return;
             }
 
-            // No current flight, or the packet doesn't continue it: save what's pending, then
-            // let MongoLib resolve this packet as if there were no current flight
-            await FlushAsync(ct);
+            _pendingPackets.Add(frame.Batch);
 
-            string? flightId = await _writer.WritePacketAsync(batch, ct);
-
-            if (flightId is null)
+            if (_pendingPackets.Count >= MaxPendingPackets)
             {
-                _currentFlightId = null;
-                _latestTimestampMs = null;
-            }
-            else
-            {
-                _currentFlightId = flightId;
-                _latestTimestampMs = timestampMs;
+                await FlushAsync(ct);
             }
         }
 
         public async Task FlushAsync(CancellationToken ct = default)
         {
-            if (_currentFlightId is null || _pendingPackets.Count == 0)
+            if (_currentFlightId is not long flightId || _skippingCurrentFlight || _pendingPackets.Count == 0)
             {
                 return;
             }
 
-            await _writer.WritePacketsAsync(_currentFlightId, _pendingPackets, ct);
+            await _writer.WritePacketsAsync(flightId, _pendingPackets, ct);
             _pendingPackets.Clear();
+        }
+
+        private async Task StartFlightAsync(TelemetryFrame frame, bool isNormal, CancellationToken ct)
+        {
+            // Finish the previous flight before switching
+            await FlushAsync(ct);
+
+            DateTime startTime = DateTimeOffset.FromUnixTimeMilliseconds((long)frame.Batch[0].TimestampMS).UtcDateTime;
+
+            bool created = await _writer.TryCreateFlightAsync(frame.FlightId, _source, isNormal, startTime, ct);
+
+            _currentFlightId = frame.FlightId;
+            _skippingCurrentFlight = !created;
+
+            Console.WriteLine(created
+                ? $"{_source} flight {frame.FlightId}: created (isNormal = {isNormal})"
+                : $"{_source} flight {frame.FlightId}: already stored, skipping its frames");
         }
     }
 }

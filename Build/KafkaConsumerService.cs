@@ -1,35 +1,51 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Confluent.Kafka;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
-using MongoConsumer.Config;
 using MongoConsumer.Services;
+using MongoLib;
+using MongoLib.Documents;
 using ParameterDataLib;
 
 namespace MongoConsumer.Build
 {
-    internal class KafkaConsumerService : BackgroundService
+    /// <summary>
+    /// The consume loop shared by both topics: consume, parse, hand to this topic's own
+    /// <see cref="BatchHandler"/>, store the offset. Subclasses choose the topic and the message shape.
+    /// </summary>
+    internal abstract class KafkaConsumerService : BackgroundService
     {
         private static readonly TimeSpan _retryDelay = TimeSpan.FromSeconds(2);
 
         private readonly BatchHandler _batchHandler;
-        private readonly KafkaConsumerConfig _config;
         private readonly IHostApplicationLifetime _lifetime;
 
-        public KafkaConsumerService
+        private readonly string _bootstrapServers;
+        private readonly string _groupId;
+        private readonly string _topicName;
+        private readonly AutoOffsetReset _offsetReset;
+
+        protected KafkaConsumerService
         (
-            BatchHandler batchHandler,
-            IOptions<KafkaConsumerConfig> options,
-            IHostApplicationLifetime lifetime
+            ITelemetryWriter writer,
+            FlightSource source,
+            IHostApplicationLifetime lifetime,
+            string bootstrapServers,
+            string groupId,
+            string topicName,
+            AutoOffsetReset offsetReset
         )
         {
-            _batchHandler = batchHandler;
-            _config = options.Value;
+            _batchHandler = new BatchHandler(writer, source);
             _lifetime = lifetime;
+            _bootstrapServers = bootstrapServers;
+            _groupId = groupId;
+            _topicName = topicName;
+            _offsetReset = offsetReset;
         }
+
+        /// <summary>Parses one Kafka message into its frame and isNormal flag.</summary>
+        /// <exception cref="JsonException">The message isn't valid JSON for this topic.</exception>
+        protected abstract (TelemetryFrame? Frame, bool IsNormal) Parse(string json);
 
         protected override Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -40,9 +56,9 @@ namespace MongoConsumer.Build
         {
             ConsumerConfig consumerConfig = new()
             {
-                BootstrapServers = _config.BootstrapServers,
-                GroupId = _config.GroupId,
-                AutoOffsetReset = AutoOffsetReset.Latest,
+                BootstrapServers = _bootstrapServers,
+                GroupId = _groupId,
+                AutoOffsetReset = _offsetReset,
                 EnableAutoOffsetStore = false
             };
 
@@ -50,7 +66,7 @@ namespace MongoConsumer.Build
 
             try
             {
-                consumer.Subscribe(_config.TopicName);
+                consumer.Subscribe(_topicName);
 
                 while (!ct.IsCancellationRequested)
                 {
@@ -62,7 +78,7 @@ namespace MongoConsumer.Build
                     }
                     catch (ConsumeException ex) when (!ex.Error.IsFatal)
                     {
-                        Console.WriteLine($"Kafka consume error: {ex.Error.Reason}");
+                        Console.WriteLine($"Kafka consume error on {_topicName}: {ex.Error.Reason}");
                         Console.WriteLine(ex);
                         await Task.Delay(_retryDelay, ct);
                         continue;
@@ -73,11 +89,12 @@ namespace MongoConsumer.Build
                         continue;
                     }
 
-                    ParameterData[]? batch;
+                    TelemetryFrame? frame;
+                    bool isNormal;
 
                     try
                     {
-                        batch = JsonSerializer.Deserialize<ParameterData[]>(result.Message.Value);
+                        (frame, isNormal) = Parse(result.Message.Value);
                     }
                     catch (JsonException ex)
                     {
@@ -87,14 +104,14 @@ namespace MongoConsumer.Build
                         continue;
                     }
 
-                    if (batch is null || batch.Length == 0)
+                    if (frame?.Batch is null || frame.Batch.Length == 0)
                     {
                         Console.WriteLine($"Skipping empty message at {result.TopicPartitionOffset}");
                         consumer.StoreOffset(result);
                         continue;
                     }
 
-                    await _batchHandler.ProcessAsync(batch, ct);
+                    await _batchHandler.ProcessAsync(frame, isNormal, ct);
                     consumer.StoreOffset(result);
                 }
             }
@@ -104,7 +121,7 @@ namespace MongoConsumer.Build
             }
             catch (Exception ex)
             {
-                Console.WriteLine("Kafka consume loop failed; stopping the application.");
+                Console.WriteLine($"Kafka consume loop on {_topicName} failed; stopping the application.");
                 Console.WriteLine(ex);
                 Environment.ExitCode = 1;
                 _lifetime.StopApplication();
