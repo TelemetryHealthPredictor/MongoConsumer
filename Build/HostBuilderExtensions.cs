@@ -24,10 +24,11 @@ namespace MongoConsumer.Build
 
             builder.Services.AddSingleton<FieldCatalogSeedProvider>();
 
-            builder.Services.AddSingleton<BatchHandler>();
-
             builder.Services.AddHostedService<InitHostedService>();
-            builder.Services.AddHostedService<KafkaConsumerService>();
+
+            // One consume loop per topic, each with its own BatchHandler
+            builder.Services.AddHostedService<LiveConsumerService>();
+            builder.Services.AddHostedService<ImportConsumerService>();
         }
     }
 }
