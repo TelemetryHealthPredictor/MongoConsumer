@@ -65,7 +65,6 @@ namespace MongoConsumer.Services
 
         private async Task StartFlightAsync(TelemetryFrame frame, bool isNormal, CancellationToken ct)
         {
-            // Finish the previous flight before switching
             await FlushAsync(ct);
 
             DateTime startTime = DateTimeOffset.FromUnixTimeMilliseconds((long)frame.Batch[0].TimestampMS).UtcDateTime;

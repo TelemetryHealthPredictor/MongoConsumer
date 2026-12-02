@@ -5,6 +5,7 @@ using MongoConsumer.Services;
 using MongoLib;
 using MongoLib.Documents;
 using ParameterDataLib;
+using ParameterDataLib.Enums;
 
 namespace MongoConsumer.Build
 {
@@ -43,9 +44,9 @@ namespace MongoConsumer.Build
             _offsetReset = offsetReset;
         }
 
-        /// <summary>Parses one Kafka message into its frame and isNormal flag.</summary>
+        /// <summary>Parses one Kafka message into its frame and the flight's validity.</summary>
         /// <exception cref="JsonException">The message isn't valid JSON for this topic.</exception>
-        protected abstract (TelemetryFrame? Frame, bool IsNormal) Parse(string json);
+        protected abstract (TelemetryFrame? Frame, FlightValidity Validity) Parse(string json);
 
         protected override Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -90,11 +91,11 @@ namespace MongoConsumer.Build
                     }
 
                     TelemetryFrame? frame;
-                    bool isNormal;
+                    FlightValidity validity;
 
                     try
                     {
-                        (frame, isNormal) = Parse(result.Message.Value);
+                        (frame, validity) = Parse(result.Message.Value);
                     }
                     catch (JsonException ex)
                     {
@@ -111,7 +112,7 @@ namespace MongoConsumer.Build
                         continue;
                     }
 
-                    await _batchHandler.ProcessAsync(frame, isNormal, ct);
+                    await _batchHandler.ProcessAsync(frame, validity, ct);
                     consumer.StoreOffset(result);
                 }
             }

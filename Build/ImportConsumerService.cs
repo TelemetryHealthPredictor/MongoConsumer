@@ -6,11 +6,12 @@ using MongoConsumer.Config;
 using MongoLib;
 using MongoLib.Documents;
 using ParameterDataLib;
+using ParameterDataLib.Enums;
 
 namespace MongoConsumer.Build
 {
     /// <summary>
-    /// Import topic: <see cref="ImportTelemetryFrame"/>s, whose isNormal was set per upload.
+    /// Import topic: <see cref="ImportTelemetryFrame"/>s, whose validity was set per upload.
     /// </summary>
     internal sealed class ImportConsumerService : KafkaConsumerService
     {
@@ -29,11 +30,11 @@ namespace MongoConsumer.Build
         {
         }
 
-        protected override (TelemetryFrame? Frame, bool IsNormal) Parse(string json)
+        protected override (TelemetryFrame? Frame, FlightValidity Validity) Parse(string json)
         {
             ImportTelemetryFrame? message = JsonSerializer.Deserialize<ImportTelemetryFrame>(json);
 
-            return message is null ? (null, false) : (message.Frame, message.IsNormal);
+            return message is null ? (null, FlightValidity.Unknown) : (message.Frame, message.Validity);
         }
     }
 }

@@ -6,11 +6,12 @@ using MongoConsumer.Config;
 using MongoLib;
 using MongoLib.Documents;
 using ParameterDataLib;
+using ParameterDataLib.Enums;
 
 namespace MongoConsumer.Build
 {
     /// <summary>
-    /// Live topic: plain <see cref="TelemetryFrame"/>s. Live flights are stored with isNormal = true (for now).
+    /// Live topic: plain <see cref="TelemetryFrame"/>s. Nobody has checked a live flight, so its validity is Unknown.
     /// </summary>
     internal sealed class LiveConsumerService : KafkaConsumerService
     {
@@ -29,9 +30,9 @@ namespace MongoConsumer.Build
         {
         }
 
-        protected override (TelemetryFrame? Frame, bool IsNormal) Parse(string json)
+        protected override (TelemetryFrame? Frame, FlightValidity Validity) Parse(string json)
         {
-            return (JsonSerializer.Deserialize<TelemetryFrame>(json), true);
+            return (JsonSerializer.Deserialize<TelemetryFrame>(json), FlightValidity.Unknown);
         }
     }
 }
